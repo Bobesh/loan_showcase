@@ -1,0 +1,8 @@
+fastapi
+aiohttp
+aiokafka
+asyncpg
+pyyaml
+types-PyYAML
+ruff
+mypy

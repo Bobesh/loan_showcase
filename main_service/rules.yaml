@@ -1,0 +1,8 @@
+rules:
+  credit_rules:
+    min_credit: 100
+  income_rule:
+    EUR_min_income_per_year: 20000
+    EUR_min_average_per_year: 21000
+  client_rules:
+    former_prisoner: false

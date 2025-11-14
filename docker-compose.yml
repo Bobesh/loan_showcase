@@ -1,0 +1,139 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: loans
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  flyway:
+    image: flyway/flyway
+    command: -url=jdbc:postgresql://postgres:5432/loans -user=postgres -password=postgres migrate
+    volumes:
+      - ./flyway/sql:/flyway/sql
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9094
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 9092 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  kafka-init:
+    image: apache/kafka:3.8.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: [ '/bin/sh', '-c' ]
+    command: |
+      "
+      echo 'Waiting a bit more for Kafka to be fully ready...'
+      sleep 10
+      echo 'Creating Kafka topic...'
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+        --create --if-not-exists \
+        --topic loan-requests \
+        --replication-factor 1 \
+        --partitions 3
+      echo 'Verifying topic...'
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+      echo 'Topic setup complete!'
+      "
+
+  credit_enrichment:
+    build: ./services/credit_enrichment
+    ports:
+      - "8001:8000"
+
+  income_enrichment:
+    build: ./services/income_enrichment
+    ports:
+      - "8002:8000"
+
+  customer_enrichment:
+    build: ./services/customer_enrichment
+    ports:
+      - "8003:8000"
+
+  scoring_service:
+    build: ./services/scoring
+    ports:
+      - "8004:8000"
+
+  notification_service:
+    build: ./services/notification
+    ports:
+      - "8005:8000"
+
+  main_service:
+    build: ./main_service
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      credit_enrichment:
+        condition: service_started
+      income_enrichment:
+        condition: service_started
+      customer_enrichment:
+        condition: service_started
+      scoring_service:
+        condition: service_started
+      notification_service:
+        condition: service_started
+    environment:
+      CREDIT_ENRICHMENT_URL: "http://credit_enrichment:8000/enrich"
+      INCOME_ENRICHMENT_URL: "http://income_enrichment:8000/enrich"
+      CUSTOMER_ENRICHMENT_URL: "http://customer_enrichment:8000/enrich"
+      SCORING_SERVICE_URL: "http://scoring_service:8000/score"
+      NOTIFICATION_SERVICE_URL: "http://notification_service:8000/notify_rejected"
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "postgres"
+      POSTGRES_DB: "loans"
+    restart: on-failure:3
+
+  producer:
+    build: ./producer
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    entrypoint: [ "python", "send_example.py" ]
+    restart: "no"
